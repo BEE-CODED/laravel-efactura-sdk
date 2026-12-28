@@ -6,13 +6,14 @@ namespace BeeCoded\EFacturaSdk\Contracts;
 
 use BeeCoded\EFacturaSdk\Data\Company\CompanyLookupResultData;
 use BeeCoded\EFacturaSdk\Exceptions\RateLimitExceededException;
+use BeeCoded\EFacturaSdk\Exceptions\ValidationException;
 
 /**
  * Interface for ANAF company details lookup.
  *
  * This client interacts with ANAF's public company information API
  * to retrieve company details including VAT status, registration info,
- * and addresses.
+ * and addresses. Sandbox also uses ANAF's real, shared v9 registry.
  */
 interface AnafDetailsClientInterface
 {
@@ -22,6 +23,7 @@ interface AnafDetailsClientInterface
      * @param  string  $vatCode  Romanian VAT code (CUI/CIF), with or without RO prefix
      * @return CompanyLookupResultData Result containing company data or error information
      *
+     * @throws ValidationException When sandbox rejects a different registry URL
      * @throws RateLimitExceededException When the SDK's lookup limit refuses the call, or ANAF answers 429 (fromProvider)
      */
     public function getCompanyData(string $vatCode): CompanyLookupResultData;
@@ -36,6 +38,7 @@ interface AnafDetailsClientInterface
      * @param  array<int|string>  $vatCodes  Array of Romanian VAT codes (CUI/CIF)
      * @return CompanyLookupResultData Result containing found companies and not found codes
      *
+     * @throws ValidationException When sandbox rejects a different registry URL
      * @throws RateLimitExceededException When the SDK's lookup limit refuses the call, or ANAF answers 429 (fromProvider)
      */
     public function batchGetCompanyData(array $vatCodes): CompanyLookupResultData;

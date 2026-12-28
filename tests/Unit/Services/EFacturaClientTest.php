@@ -326,7 +326,10 @@ describe('EFacturaClient', function () {
                 config()->set('efactura-sdk.sandbox', false);
                 $c->validateXml('', DocumentStandardType::FACT1);
             }, 'XML content cannot be empty'],
-            'blank PDF' => [fn (EFacturaClient $c) => $c->convertXmlToPdf('', DocumentStandardType::FACT1), 'XML content cannot be empty'],
+            'blank PDF' => [function (EFacturaClient $c) {
+                config()->set('efactura-sdk.sandbox', false);
+                $c->convertXmlToPdf('', DocumentStandardType::FACT1);
+            }, 'XML content cannot be empty'],
         ]);
 
         it('meters and queries a message list on the canonical CIF', function (Closure $call, string $check, RateLimitScope $scope, string $route) {
@@ -442,26 +445,47 @@ describe('EFacturaClient', function () {
         })->throws(ValidationException::class, 'Page number must be at least 1');
     });
 
-    it('refuses standalone XML validation in sandbox before HTTP, token refresh or quota use', function (DocumentStandardType $standard, ?string $url) {
-        if ($url !== null) {
-            config()->set('efactura-sdk.endpoints.services.validate', $url);
+    it('keeps invoice XML off standalone services in sandbox before refresh, quota or HTTP', function (Closure $call, ?string $override) {
+        if ($override !== null) {
+            config()->set("efactura-sdk.endpoints.services.{$override}", 'https://api.anaf.ro/prod/FCTEL/rest/'.$override);
         }
-        Http::fake(['*' => Http::response(['stare' => 'ok'])]);
+        Http::fake([
+            '*/transformare/*' => Http::response('%PDF-1.4'),
+            '*' => Http::response(['stare' => 'ok']),
+        ]);
         $this->authenticator->shouldNotReceive('refreshAccessToken');
         $this->rateLimiter->shouldNotReceive('checkGlobal');
 
         $client = new EFacturaClient('12345678', 'token', 'refresh', Carbon::now()->subMinute());
 
-        expect(fn () => $client->validateXml('<Invoice/>', $standard))
-            ->toThrow(ValidationException::class);
+        expect(fn () => $call($client))->toThrow(ValidationException::class, 'sandbox');
         Http::assertNothingSent();
     })->with([
-        'invoice, default service' => [DocumentStandardType::FACT1, null],
-        'credit note, authenticated override' => [DocumentStandardType::FCN, 'https://api.anaf.ro/prod/FCTEL/rest/validare'],
+        'invoice' => [fn (EFacturaClient $c) => $c->validateXml('<Invoice/>', DocumentStandardType::FACT1), null],
+        'credit note override' => [fn (EFacturaClient $c) => $c->validateXml('<CreditNote/>', DocumentStandardType::FCN), 'validate'],
+        'PDF' => [fn (EFacturaClient $c) => $c->convertXmlToPdf('<Invoice/>', DocumentStandardType::FACT1), null],
+        'PDF with validation' => [fn (EFacturaClient $c) => $c->convertXmlToPdf('<CreditNote/>', DocumentStandardType::FCN, validate: true), null],
+        'PDF override' => [fn (EFacturaClient $c) => $c->convertXmlToPdf('<Invoice/>', DocumentStandardType::FACT1), 'transform'],
+        'signature' => [fn (EFacturaClient $c) => $c->verifySignature('<Invoice/>', '<Signature/>'), null],
+        'signature override' => [fn (EFacturaClient $c) => $c->verifySignature('<Invoice/>', '<Signature/>'), 'verify_signature'],
     ]);
+
+    it('blocks a production filing base in sandbox before token refresh or quota use', function () {
+        config()->set('efactura-sdk.allow_live_document_services_in_sandbox', true);
+        config()->set('efactura-sdk.endpoints.api.test', 'https://api.anaf.ro/prod/FCTEL/rest');
+        $this->authenticator->shouldNotReceive('refreshAccessToken');
+        $this->rateLimiter->shouldNotReceive('checkGlobal');
+        Http::fake();
+
+        $client = new EFacturaClient('12345678', 'token', 'refresh', Carbon::now()->subMinute());
+        expect(fn () => $client->uploadDocument('<Invoice/>'))
+            ->toThrow(fn (RequestNotSentException $e) => expect(UploadOutcome::fromThrowable($e)->kind)->toBe(UploadOutcomeKind::NotSent));
+        Http::assertNothingSent();
+    });
 
     describe('service endpoint configuration', function () {
         it('refuses a missing endpoint before refreshing the token or counting quota', function (string $key, Closure $call) {
+            config()->set('efactura-sdk.sandbox', false);
             config()->set("efactura-sdk.endpoints.services.{$key}", null);
             $this->authenticator->shouldNotReceive('refreshAccessToken');
             $this->rateLimiter->shouldNotReceive('checkGlobal');
@@ -472,10 +496,7 @@ describe('EFacturaClient', function () {
             expect(fn () => $call($client))->toThrow(ValidationException::class, 'Missing configuration');
             Http::assertNothingSent();
         })->with([
-            'validateXml' => ['validate', function (EFacturaClient $c) {
-                config()->set('efactura-sdk.sandbox', false);
-                $c->validateXml('<xml/>', DocumentStandardType::FACT1);
-            }],
+            'validateXml' => ['validate', fn (EFacturaClient $c) => $c->validateXml('<xml/>', DocumentStandardType::FACT1)],
             'verifySignature' => ['verify_signature', fn (EFacturaClient $c) => $c->verifySignature('<xml/>', '<ds:Signature/>')],
             'convertXmlToPdf' => ['transform', fn (EFacturaClient $c) => $c->convertXmlToPdf('<xml/>', DocumentStandardType::FACT1)],
         ]);
@@ -1068,6 +1089,10 @@ describe('EFacturaClient', function () {
     });
 
     describe('convertXmlToPdf error handling', function () {
+        beforeEach(function () {
+            config()->set('efactura-sdk.sandbox', false);
+        });
+
         it("surfaces ANAF's eroare from a non-2xx PDF answer", function () {
             // Configure the transform endpoint
             config()->set('efactura-sdk.endpoints.services.transform', 'https://api.example.com/transform');

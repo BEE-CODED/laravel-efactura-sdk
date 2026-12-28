@@ -15,6 +15,9 @@ use BeeCoded\EFacturaSdk\Exceptions\AuthenticationException;
  * - Building authorization URLs
  * - Exchanging authorization codes for tokens
  * - Refreshing access tokens
+ *
+ * Sandbox uses ANAF's shared OAuth service and keeps the configured callback URI.
+ * A refresh can rotate real credentials, so use a separate grant for development.
  */
 interface AnafAuthenticatorInterface
 {
@@ -24,7 +27,7 @@ interface AnafAuthenticatorInterface
      * @param  AuthUrlSettingsData|null  $settings  Optional settings including scope and state data
      * @return string The full authorization URL
      *
-     * @throws AuthenticationException When the OAuth configuration is missing (code 0)
+     * @throws AuthenticationException For missing OAuth configuration or a disallowed sandbox endpoint (code 0)
      */
     public function getAuthorizationUrl(?AuthUrlSettingsData $settings = null): string;
 
@@ -34,7 +37,7 @@ interface AnafAuthenticatorInterface
      * @param  string  $code  The authorization code received from ANAF callback
      * @return OAuthTokensData The token data containing access and refresh tokens
      *
-     * @throws AuthenticationException When the code exchange fails or the OAuth configuration is missing (code 0)
+     * @throws AuthenticationException If exchange fails. Missing configuration or a blocked sandbox endpoint gives code 0.
      */
     public function exchangeCodeForToken(#[\SensitiveParameter] string $code): OAuthTokensData;
 
@@ -44,7 +47,7 @@ interface AnafAuthenticatorInterface
      * @param  string  $refreshToken  The refresh token to use
      * @return OAuthTokensData New token data with refreshed access token
      *
-     * @throws AuthenticationException When the token refresh fails or the OAuth configuration is missing (code 0)
+     * @throws AuthenticationException If refresh fails. Missing configuration or a blocked sandbox endpoint gives code 0.
      */
     public function refreshAccessToken(#[\SensitiveParameter] string $refreshToken): OAuthTokensData;
 

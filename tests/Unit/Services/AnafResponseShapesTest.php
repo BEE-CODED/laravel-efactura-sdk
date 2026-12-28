@@ -346,7 +346,7 @@ describe('OAuth tokens', function () {
             http: Http::getFacadeRoot(),
             config: [
                 'oauth' => ['client_id' => 'id', 'client_secret' => 'secret', 'redirect_uri' => 'https://example.com/callback'],
-                'endpoints' => ['oauth' => ['authorize' => 'https://example.com/authorize', 'token' => 'https://example.com/token']],
+                'endpoints' => ['oauth' => config('efactura-sdk.endpoints.oauth')],
                 'http' => ['timeout' => 30],
             ],
         );

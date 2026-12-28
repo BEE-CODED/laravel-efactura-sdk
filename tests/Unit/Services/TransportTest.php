@@ -270,6 +270,7 @@ describe('the ANAF service endpoints', function () {
     });
 
     it('sends validate and PDF through the shared transport', function (Closure $call, string $url) {
+        config()->set('efactura-sdk.sandbox', false);
         config()->set('efactura-sdk.logging.debug', true);
         $logger = Mockery::spy(LoggerInterface::class);
         Log::shouldReceive('channel')->andReturn($logger);
@@ -289,14 +290,12 @@ describe('the ANAF service endpoints', function () {
             fn (string $message, array $context) => str_starts_with($message, 'POST '.$url) && ($context['requestBodyLength'] ?? null) === 10
         )->once();
     })->with([
-        'validate' => [function (EFacturaClient $c) {
-            config()->set('efactura-sdk.sandbox', false);
-            $c->validateXml('<Invoice/>', DocumentStandardType::FACT1);
-        }, 'https://webservicesp.anaf.ro/prod/FCTEL/rest/validare/FACT1'],
+        'validate' => [fn (EFacturaClient $c) => $c->validateXml('<Invoice/>', DocumentStandardType::FACT1), 'https://webservicesp.anaf.ro/prod/FCTEL/rest/validare/FACT1'],
         'pdf' => [fn (EFacturaClient $c) => $c->convertXmlToPdf('<Invoice/>', DocumentStandardType::FACT1), 'https://webservicesp.anaf.ro/prod/FCTEL/rest/transformare/FACT1/DA'],
     ]);
 
     it('sends the invoice and its signature to ANAF signature validation as multipart files', function () {
+        config()->set('efactura-sdk.sandbox', false);
         config()->set('efactura-sdk.logging.debug', true);
         $logger = Mockery::spy(LoggerInterface::class);
         Log::shouldReceive('channel')->andReturn($logger);
@@ -342,6 +341,7 @@ describe('the ANAF service endpoints', function () {
     });
 
     it('keeps the bearer for a service URL on the e-Factura API host', function () {
+        config()->set('efactura-sdk.sandbox', false);
         config()->set('efactura-sdk.endpoints.services.verify_signature', 'https://api.anaf.ro/api/validate/signature');
         Http::fake(['*' => Http::response([], 200)]);
 
@@ -359,6 +359,7 @@ describe('the ANAF service endpoints', function () {
     });
 
     it('refuses a blank invoice or signature before spending quota', function (string $xml, string $signature) {
+        config()->set('efactura-sdk.sandbox', false);
         $rateLimiter = Mockery::mock(RateLimiter::class);
         $rateLimiter->shouldNotReceive('checkGlobal');
         app()->instance(RateLimiter::class, $rateLimiter);
@@ -382,6 +383,137 @@ describe('the ANAF service endpoints', function () {
         };
 
         expect(fn () => $client->send())->toThrow(LogicException::class, 'A request body needs a content type');
+        Http::assertNothingSent();
+    });
+
+    it('opts into live document services without enabling production filing', function (string $host) {
+        config()->set('efactura-sdk.allow_live_document_services_in_sandbox', true);
+        $root = "https://{$host}";
+        if ($host === 'api.anaf.ro') {
+            config()->set('efactura-sdk.endpoints.services', [
+                'validate' => $root.'/prod/FCTEL/rest/validare',
+                'transform' => $root.'/prod/FCTEL/rest/transformare',
+                'verify_signature' => $root.'/api/validate/signature',
+            ]);
+        }
+        Http::fake([
+            '*/transformare/*' => Http::response('%PDF-1.4'),
+            '*/upload*' => Http::response('<header ExecutionStatus="0" index_incarcare="12345"/>'),
+            '*' => Http::response(['stare' => 'ok']),
+        ]);
+        $client = transportClient();
+        $client->validateXml('<Invoice/>', DocumentStandardType::FACT1);
+        $client->convertXmlToPdf('<CreditNote/>', DocumentStandardType::FCN);
+        $client->convertXmlToPdf('<Invoice/>', DocumentStandardType::FACT1, validate: true);
+        $client->verifySignature('<Invoice/>', '<Signature/>');
+        $client->uploadDocument('<Invoice/>');
+
+        $requests = Http::recorded()->pluck(0);
+        expect($requests->map(fn ($r) => explode('?', $r->url())[0])->all())->toBe([
+            $root.'/prod/FCTEL/rest/validare/FACT1',
+            $root.'/prod/FCTEL/rest/transformare/FCN/DA',
+            $root.'/prod/FCTEL/rest/transformare/FACT1',
+            $root.'/api/validate/signature',
+            'https://api.anaf.ro/test/FCTEL/rest/upload',
+        ]);
+        foreach ($requests->take(4) as $request) {
+            expect($request->hasHeader('Authorization'))->toBe($host === 'api.anaf.ro');
+        }
+    })->with(['webservicesp.anaf.ro', 'api.anaf.ro']);
+
+    it('refuses unsafe destinations or non-boolean live document permission in sandbox', function (mixed $permission, string $url) {
+        config()->set('efactura-sdk.allow_live_document_services_in_sandbox', $permission);
+        config()->set('efactura-sdk.endpoints.services.verify_signature', $url);
+        Http::fake(['*' => Http::response(['stare' => 'ok'])]);
+
+        expect(fn () => transportClient()->verifySignature('<Invoice/>', '<Signature/>'))
+            ->toThrow(ValidationException::class, 'sandbox');
+        Http::assertNothingSent();
+    })->with([
+        'misconfigured flag' => ['false', 'https://webservicesp.anaf.ro/api/validate/signature'],
+        'prod filing' => [true, 'https://api.anaf.ro/prod/FCTEL/rest/upload'],
+        'different service' => [true, 'https://api.anaf.ro/prod/FCTEL/rest/validare/FACT1'],
+        'custom host' => [true, 'https://example.test/api/validate/signature'],
+    ]);
+
+    it('blocks a sandbox upload rewritten by application middleware', function () {
+        Http::globalRequestMiddleware(fn ($request) => $request->withUri(
+            $request->getUri()->withPath('/prod/FCTEL/rest/upload')
+        ));
+        Http::fake(['*' => Http::response('<header ExecutionStatus="0" index_incarcare="12345"/>')]);
+
+        expect(fn () => transportClient()->uploadDocument('<Invoice/>'))->toThrow(RequestNotSentException::class);
+        Http::assertNothingSent();
+    });
+
+    it('keeps a sandbox upload from switching to production during metering', function () {
+        app(RateLimiter::class)->shouldReceive('checkGlobal')->once()->andReturnUsing(function () {
+            config()->set('efactura-sdk.sandbox', false);
+        });
+        Http::fake(['*' => Http::response('<header ExecutionStatus="0" index_incarcare="12345"/>')]);
+
+        expect(fn () => transportClient()->uploadDocument('<Invoice/>'))->toThrow(RequestNotSentException::class);
+        Http::assertNothingSent();
+    });
+
+    it('keeps a sandbox upload from switching to production on a pre-send retry', function () {
+        Http::fake([
+            'api.anaf.ro/test/*' => function ($request) {
+                config()->set('efactura-sdk.sandbox', false);
+
+                return curlRejection(6, 'Could not resolve host: api.anaf.ro')($request);
+            },
+            '*' => Http::response('<header ExecutionStatus="0" index_incarcare="12345"/>'),
+        ]);
+
+        expect(fn () => transportClient()->uploadDocument('<Invoice/>'))->toThrow(RequestNotSentException::class);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => str_contains($request->url(), '/test/FCTEL/rest/upload?'));
+    });
+
+    it('preserves delivery when document permission is withdrawn before a retry', function () {
+        config()->set('efactura-sdk.allow_live_document_services_in_sandbox', true);
+        Http::fake(function () {
+            config()->set('efactura-sdk.allow_live_document_services_in_sandbox', false);
+
+            return Http::response('', 503);
+        });
+
+        expect(fn () => transportClient()->validateXml('<Invoice/>', DocumentStandardType::FACT1))
+            ->toThrow(fn (ApiException $e) => expect($e)->not->toBeInstanceOf(RequestNotSentException::class));
+        Http::assertSentCount(1);
+    });
+
+    it('does not follow a live service redirect to production filing after opting in', function () {
+        config()->set('efactura-sdk.allow_live_document_services_in_sandbox', true);
+        Http::fake([
+            'webservicesp.anaf.ro/*' => Http::response('', 307, ['Location' => 'https://api.anaf.ro/prod/FCTEL/rest/upload']),
+            '*' => Http::response(['stare' => 'ok']),
+        ]);
+
+        expect(fn () => transportClient()->validateXml('<Invoice/>', DocumentStandardType::FACT1))
+            ->toThrow(fn (ApiException $e) => expect($e->statusCode)->toBe(307));
+        Http::assertSentCount(1);
+    });
+
+    it('does not follow a sandbox read redirect to production', function () {
+        Http::fake([
+            'api.anaf.ro/test/*' => Http::response('', 307, ['Location' => 'https://api.anaf.ro/prod/FCTEL/rest/stareMesaj']),
+            '*' => Http::response('<header stare="ok" id_descarcare="1"/>'),
+        ]);
+
+        expect(fn () => transportClient()->getStatusMessage('12345'))
+            ->toThrow(fn (ApiException $e) => expect($e->statusCode)->toBe(307));
+        Http::assertSentCount(1);
+    });
+
+    it('blocks an unsafe sandbox registry URL before lookup quota or HTTP', function () {
+        config()->set('efactura-sdk.endpoints.company_lookup', 'https://webservicesp.anaf.ro/prod/FCTEL/rest/validare');
+        app(RateLimiter::class)->shouldNotReceive('checkCompanyLookup');
+        Http::fake();
+
+        expect(fn () => (new AnafDetailsClient)->getCompanyData('RO18547290'))
+            ->toThrow(ValidationException::class, 'sandbox');
         Http::assertNothingSent();
     });
 

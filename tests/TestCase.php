@@ -48,5 +48,6 @@ abstract class TestCase extends BaseTestCase
         // assertions at the production endpoints. There is no 'cif' key to correct --
         // the SDK takes the VAT number per client at construction, not from config.
         $app['config']->set('efactura-sdk.sandbox', true);
+        $app['config']->set('efactura-sdk.allow_live_document_services_in_sandbox', false);
     }
 }

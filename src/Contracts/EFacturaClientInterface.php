@@ -27,6 +27,13 @@ use BeeCoded\EFacturaSdk\Exceptions\ValidationException;
  * ANAF e-Factura (electronic invoicing) system. The client is stateless
  * and requires tokens to be passed in at construction time.
  *
+ * Sandbox allows B2B and B2C uploads, status, download and both message lists
+ * only on ANAF's test filing API. A different filing base raises RequestNotSentException.
+ * By default sandbox rejects standalone validation, both PDF modes and signature
+ * verification before checking XML, using quota, refreshing tokens or sending HTTP.
+ * Only boolean true for efactura-sdk.allow_live_document_services_in_sandbox permits
+ * sending documents to each operation's official live ANAF service in sandbox.
+ *
  * Token Management:
  * - Tokens are passed in via constructor (stateless design)
  * - Auto-refresh occurs when tokens are about to expire: at least 120 seconds before, more when
@@ -132,13 +139,13 @@ interface EFacturaClientInterface
      * Validate XML document against ANAF schema.
      *
      * Sends XML to ANAF's standalone validation service without filing it.
-     * Sandbox mode rejects this call even when the service URL is overridden.
+     * Overriding the URL alone does not enable live validation in sandbox.
      *
      * @param  string  $xml  The XML content to validate
      * @param  DocumentStandardType  $standard  Document standard (FACT1 for invoice, FCN for credit note)
      * @return ValidationResultData Contains validation result and any errors
      *
-     * @throws ValidationException In sandbox mode, when XML is empty or when endpoints.services.validate is not configured
+     * @throws ValidationException If sandbox blocks the service, XML is empty or endpoints.services.validate is missing
      * @throws AuthenticationException When the service URL is on the e-Factura API host and authentication fails
      * @throws ApiException When the call fails, or the 2xx body is not JSON or is a bare JSON scalar
      * @throws RateLimitExceededException When an SDK rate limit is exhausted (not an ApiException: catch it first)
@@ -159,7 +166,7 @@ interface EFacturaClientInterface
      * @param  string  $signature  The XML holding the signature applied to that invoice
      * @return ValidationResultData Contains signature verification result
      *
-     * @throws ValidationException When either XML is empty or endpoints.services.verify_signature is not configured
+     * @throws ValidationException If sandbox blocks the service, either XML is empty or endpoints.services.verify_signature is missing
      * @throws AuthenticationException When the service URL is on the e-Factura API host and authentication fails
      * @throws ApiException When the call fails, or the 2xx body is not JSON or is a bare JSON scalar
      * @throws RateLimitExceededException When an SDK rate limit is exhausted (not an ApiException: catch it first)
@@ -178,7 +185,7 @@ interface EFacturaClientInterface
      * @param  bool  $validate  Whether to validate before conversion (default: false)
      * @return string Binary PDF content
      *
-     * @throws ValidationException When XML content is empty or endpoints.services.transform is not configured
+     * @throws ValidationException If sandbox blocks the service, XML is empty or endpoints.services.transform is missing
      * @throws AuthenticationException When the service URL is on the e-Factura API host and authentication fails
      * @throws ApiException When ANAF refuses the document (a JSON error), answers with something other than a PDF, or the call fails
      * @throws RateLimitExceededException When an SDK rate limit is exhausted (not an ApiException: catch it first)

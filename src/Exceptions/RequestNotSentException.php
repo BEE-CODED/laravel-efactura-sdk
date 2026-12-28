@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace BeeCoded\EFacturaSdk\Exceptions;
 
 /**
- * A transport failure that provably happened before the request reached ANAF.
+ * A request blocked locally or known to have failed before reaching ANAF.
  *
  * Thrown instead of a plain ApiException(500) when cURL reports a failure that
  * precedes sending (proxy/DNS resolution, connect refused, TLS handshake, or a
@@ -14,6 +14,7 @@ namespace BeeCoded\EFacturaSdk\Exceptions;
  * twice. Every other transport failure stays a plain ApiException(500): the
  * request may have been delivered.
  *
+ * A disallowed sandbox destination also fails locally without a retry.
  * Also thrown, before the first attempt and without retries, when the cache store
  * behind the SDK's rate limiter fails during metering (getPrevious() is the store error).
  */

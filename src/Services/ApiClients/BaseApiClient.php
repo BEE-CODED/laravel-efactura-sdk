@@ -7,10 +7,12 @@ namespace BeeCoded\EFacturaSdk\Services\ApiClients;
 use BeeCoded\EFacturaSdk\Exceptions\ApiException;
 use BeeCoded\EFacturaSdk\Exceptions\RequestNotSentException;
 use BeeCoded\EFacturaSdk\Support\AnafValue;
+use BeeCoded\EFacturaSdk\Support\Sandbox;
 use BeeCoded\EFacturaSdk\Support\XmlParser;
 use Closure;
 use Exception;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Request;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
@@ -165,10 +167,22 @@ abstract class BaseApiClient implements HasLogger
         bool $idempotent = true
     ): Response {
         $url = $this->getRequestUrl($route);
+        $sandbox = Sandbox::enabled();
+        if ($sandbox) {
+            Sandbox::checkRequest($url, $method);
+        }
 
         $startTime = Carbon::now();
         $request = Http::timeout($this->getRequestTimeout());
-        if (! $idempotent) {
+        if ($sandbox) {
+            $request->beforeSending(static function (Request $prepared) use ($url, $method): void {
+                if (! Sandbox::matches($prepared, $url, $method)) {
+                    throw new RequestNotSentException('The sandbox request destination was changed.');
+                }
+                Sandbox::checkRequest($url, $method);
+            });
+        }
+        if ($sandbox || ! $idempotent) {
             // A redirect hides that the first hop reached ANAF: a failure on a later hop would read as "not sent".
             $request->withoutRedirecting();
         }
@@ -296,8 +310,10 @@ abstract class BaseApiClient implements HasLogger
         #[\SensitiveParameter] array $customHeaders,
         bool $idempotent,
         int $tryCount,
-        array $describe
+        array $describe,
+        ?bool $sandbox = null
     ): Response {
+        $sandbox ??= Sandbox::enabled();
         $tryCount++;
         if ($tryCount === 1) {
             $this->attemptDelivered = false;
@@ -311,6 +327,7 @@ abstract class BaseApiClient implements HasLogger
         ];
 
         try {
+            Sandbox::ensureMode($sandbox);
             $response = $this->request(
                 $route,
                 $data,
@@ -320,8 +337,10 @@ abstract class BaseApiClient implements HasLogger
                 $contentType,
                 $idempotent
             );
+        } catch (RequestNotSentException $exception) {
+            // A blocked retry cannot undo an earlier delivery.
+            throw $this->attemptDelivered ? $this->transportFailure($exception, $context()) : $exception;
         } catch (\LogicException $exception) {
-            // A programming error while the request was built, before any I/O: never a transport failure to retry.
             throw $exception;
         } catch (Exception $exception) {
             // Calculate duration for failed requests so logging is accurate
@@ -339,7 +358,7 @@ abstract class BaseApiClient implements HasLogger
                 sleep($this->getRetryDelay());
                 $this->onRetryAttempt($sent);
 
-                return $this->attempt($route, $method, $data, $contentType, $customHeaders, $idempotent, $tryCount, $describe);
+                return $this->attempt($route, $method, $data, $contentType, $customHeaders, $idempotent, $tryCount, $describe, $sandbox);
             }
 
             throw $this->transportFailure($exception, $context());
@@ -354,7 +373,7 @@ abstract class BaseApiClient implements HasLogger
                 sleep($this->getRetryDelay());
                 $this->onRetryAttempt(true);
 
-                return $this->attempt($route, $method, $data, $contentType, $customHeaders, $idempotent, $tryCount, $describe);
+                return $this->attempt($route, $method, $data, $contentType, $customHeaders, $idempotent, $tryCount, $describe, $sandbox);
             }
 
             throw new ApiException(

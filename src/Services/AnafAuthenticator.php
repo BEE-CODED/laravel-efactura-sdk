@@ -10,7 +10,9 @@ use BeeCoded\EFacturaSdk\Data\Auth\OAuthTokensData;
 use BeeCoded\EFacturaSdk\Exceptions\AuthenticationException;
 use BeeCoded\EFacturaSdk\Services\ApiClients\BaseApiClient;
 use BeeCoded\EFacturaSdk\Support\AnafValue;
+use BeeCoded\EFacturaSdk\Support\Sandbox;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Http\Client\Request;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Log;
 
@@ -33,6 +35,8 @@ class AnafAuthenticator implements AnafAuthenticatorInterface
 
     private readonly string $redirectUri;
 
+    private readonly bool $sandbox;
+
     private readonly string $authorizeUrl;
 
     private readonly string $tokenUrl;
@@ -53,6 +57,9 @@ class AnafAuthenticator implements AnafAuthenticatorInterface
         $this->clientId = $config['oauth']['client_id'] ?? '';
         $this->clientSecret = $config['oauth']['client_secret'] ?? '';
         $this->redirectUri = $config['oauth']['redirect_uri'] ?? '';
+        $this->sandbox = array_key_exists('sandbox', $config)
+            ? ! in_array($config['sandbox'], [false, 0, '0'], true)
+            : Sandbox::enabled();
         $this->authorizeUrl = $config['endpoints']['oauth']['authorize'] ?? '';
         $this->tokenUrl = $config['endpoints']['oauth']['token'] ?? '';
         $this->retryUnsent = (int) ($config['http']['retry_times'] ?? 3) > 1;
@@ -69,6 +76,10 @@ class AnafAuthenticator implements AnafAuthenticatorInterface
     public function getAuthorizationUrl(?AuthUrlSettingsData $settings = null): string
     {
         $this->validateConfig();
+
+        if (($this->sandbox || Sandbox::enabled(fallback: false)) && $this->authorizeUrl !== 'https://logincert.anaf.ro/anaf-oauth2/v1/authorize') {
+            throw new AuthenticationException('Invalid sandbox OAuth authorization URL.', 0);
+        }
 
         $params = [
             'response_type' => 'code',
@@ -238,11 +249,25 @@ class AnafAuthenticator implements AnafAuthenticatorInterface
      *
      * @throws AuthenticationException When the HTTP request fails
      */
-    private function postTokenRequest(#[\SensitiveParameter] array $data, bool $retried = false): Response
+    private function postTokenRequest(#[\SensitiveParameter] array $data, bool $retried = false, bool $sandbox = false): Response
     {
+        // A singleton can outlive a runtime change to the application's sandbox setting.
+        $sandbox = $sandbox || $this->sandbox || Sandbox::enabled(fallback: false);
+        if ($sandbox && $this->tokenUrl !== 'https://logincert.anaf.ro/anaf-oauth2/v1/token') {
+            throw new AuthenticationException('Invalid sandbox OAuth token URL.', 0);
+        }
+
         try {
-            $response = $this->http
-                ->timeout($this->timeout)
+            $request = $this->http->timeout($this->timeout);
+            if ($sandbox) {
+                $request->beforeSending(function (Request $prepared): void {
+                    if (! Sandbox::matches($prepared, $this->tokenUrl, 'POST')) {
+                        throw new AuthenticationException('The sandbox OAuth destination was changed.', 0);
+                    }
+                });
+            }
+
+            return $request
                 // A redirect hides that the first hop reached ANAF: a failure on a later hop would read as "not sent".
                 ->withoutRedirecting()
                 ->asForm()
@@ -251,11 +276,9 @@ class AnafAuthenticator implements AnafAuthenticatorInterface
                     'Accept' => 'application/json',
                 ])
                 ->post($this->tokenUrl, $data);
-
-            return $response;
         } catch (\Throwable $e) {
             if (! $retried && $this->retryUnsent && BaseApiClient::wasNotSent($e)) {
-                return $this->postTokenRequest($data, true);
+                return $this->postTokenRequest($data, true, $sandbox);
             }
 
             $this->logError(

@@ -11,9 +11,11 @@ use BeeCoded\EFacturaSdk\Enums\CompanyLookupFailureKind;
 use BeeCoded\EFacturaSdk\Enums\RateLimitScope;
 use BeeCoded\EFacturaSdk\Exceptions\ApiException;
 use BeeCoded\EFacturaSdk\Exceptions\RateLimitExceededException;
+use BeeCoded\EFacturaSdk\Exceptions\ValidationException;
 use BeeCoded\EFacturaSdk\Services\RateLimiter;
 use BeeCoded\EFacturaSdk\Support\AnafValue;
 use BeeCoded\EFacturaSdk\Support\DateHelper;
+use BeeCoded\EFacturaSdk\Support\Sandbox;
 use BeeCoded\EFacturaSdk\Support\Validators\VatNumberValidator;
 use Illuminate\Support\Facades\Log;
 use Psr\Log\LoggerInterface;
@@ -65,7 +67,12 @@ class AnafDetailsClient extends BaseApiClient implements AnafDetailsClientInterf
      */
     public static function getBaseUrl(): string
     {
-        return config('efactura-sdk.endpoints.company_lookup', 'https://webservicesp.anaf.ro/api/PlatitorTvaRest/v9/tva');
+        $url = config('efactura-sdk.endpoints.company_lookup', Sandbox::COMPANY);
+        if (Sandbox::enabled() && $url !== Sandbox::COMPANY) {
+            throw new ValidationException('Invalid sandbox company lookup URL.');
+        }
+
+        return $url;
     }
 
     /**
@@ -203,6 +210,9 @@ class AnafDetailsClient extends BaseApiClient implements AnafDetailsClientInterf
             );
         }
 
+        // Refuse an unsafe registry override before spending lookup quota.
+        $sandbox = Sandbox::enabled();
+        self::getBaseUrl();
         $this->logger->info(sprintf(
             'ANAF Details: Calling ANAF API for %d CUIs, Date: %s',
             count($validatedPayload),
@@ -223,6 +233,7 @@ class AnafDetailsClient extends BaseApiClient implements AnafDetailsClientInterf
                 );
             }
 
+            Sandbox::ensureMode($sandbox);
             $response = $this->callRaw('', 'post', $jsonBody, 'application/json');
             $data = static::decodeJson($response);
 

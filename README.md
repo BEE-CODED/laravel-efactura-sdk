@@ -8,8 +8,8 @@ A Laravel package for integrating with Romania's ANAF e-Factura (electronic invo
 - **Document Operations** - Upload, download, and check status of invoices
 - **UBL 2.1 XML Generation** - Generate CIUS-RO compliant invoice XML
 - **Company Lookup** - Query ANAF for company details (VAT status, addresses, etc.)
-- **Validation** - Validate XML against ANAF schemas before upload
-- **PDF Conversion** - Convert XML invoices to PDF format
+- **Validation** - Validate XML against ANAF schemas before upload (off by default in sandbox)
+- **PDF Conversion** - Convert XML invoices to PDF format (off by default in sandbox)
 - **Rate Limiting** - Built-in protection against exceeding ANAF API quotas
 
 ## Requirements
@@ -33,10 +33,11 @@ php artisan vendor:publish --tag=efactura-sdk-config
 
 ## Upgrading
 
-- Starting with 5.0.0, `validateXml()` throws `ValidationException` in sandbox mode, including
-  with a custom validation URL. Skip that call in sandbox. Use the local UBL builder for
-  checks on invoice data. Sandbox filing still works independently.
-  If you also use `bee-coded/laravel-efactura`, upgrade both packages to `^5.0` together.
+- Upgrade to `^5.0.1` from 4.x or the withdrawn 5.0.0. If you also use
+  `bee-coded/laravel-efactura`, upgrade both packages together. [Sandbox](#sandbox)
+  blocks `validateXml()`, `convertXmlToPdf()` and `verifySignature()` by default. Keep these
+  disabled unless you intend to send documents to live ANAF services. The UBL builder
+  still checks invoice data locally.
 
 - 3.x→4.0: work through `## [4.0.0]` in [CHANGELOG.md](CHANGELOG.md), which ships with the
   package, starting with "Breaking (4.0): summary". Some breaks throw (amounts with more decimals
@@ -57,9 +58,46 @@ EFACTURA_CLIENT_SECRET=your-client-secret
 EFACTURA_REDIRECT_URI=https://your-app.com/efactura/callback
 ```
 
-Production hosts set `EFACTURA_SANDBOX=false`. A blank value means sandbox.
-Sandbox mode selects test filing routes and blocks standalone XML validation.
-PDF conversion, signature verification, company lookup and OAuth have their own service URLs.
+Production hosts set `EFACTURA_SANDBOX=false`. Missing, blank or malformed values keep sandbox enabled.
+
+### Sandbox
+
+**OAuth and company lookup use real, shared ANAF services.** Keep production grants out of
+development. Both manual and automatic refresh can rotate real credentials.
+
+| Operation | Sandbox behavior |
+| --- | --- |
+| B2B and B2C upload, status, download, simple and paginated message lists | Only the six filing routes under `https://api.anaf.ro/test/FCTEL/rest` are allowed. A different filing base raises `RequestNotSentException` before quota use, refresh or HTTP. |
+| Standalone XML validation, PDF conversion with or without validation, remote signature verification | By default each raises `ValidationException` before checking XML, using quota, refreshing tokens or sending HTTP. See [the explicit opt-in](#optional-live-document-services). |
+| Single and batch CUI lookup | Only `https://webservicesp.anaf.ro/api/PlatitorTvaRest/v9/tva` is allowed. Other destinations raise `ValidationException`. |
+| Consent, code exchange and token refresh | Only `https://logincert.anaf.ro/anaf-oauth2/v1/authorize` and `https://logincert.anaf.ro/anaf-oauth2/v1/token` are allowed for their respective operations. Other destinations raise `AuthenticationException` with code 0. |
+
+The SDK does not follow HTTP redirects in sandbox. Browser consent still uses your configured
+callback URI. A redirect response after upload leaves the filing outcome uncertain. Check
+the message list before resending.
+
+Keep the sandbox setting stable throughout a call, including token refresh and retries.
+In sandbox, the SDK rejects requests whose method, URL or Host header has been rewritten
+by global HTTP middleware. A blocked retry does not erase an earlier delivery.
+
+### Optional live document services
+
+**This setting permits all three operations to send the actual invoice XML to live ANAF
+services.** Signature verification also sends the signature file. Leave the setting unset
+unless you intend to share these files. For a deliberate test with synthetic documents, use
+
+```env
+EFACTURA_SANDBOX=true
+EFACTURA_ALLOW_LIVE_DOCUMENT_SERVICES_IN_SANDBOX=true
+```
+
+Only boolean `true` in `efactura-sdk.allow_live_document_services_in_sandbox` enables this.
+If you published the SDK config before 5.0.1, add the new key shown below to that file.
+The SDK accepts only the exact `endpoints.services` URL for each operation on
+`webservicesp.anaf.ro` or its documented OAuth equivalent on `api.anaf.ro`. A different
+host or path raises `ValidationException`. Filing stays on the test API and HTTP redirects
+stay disabled. Remove the opt-in after testing. Rebuild cached configuration and reload
+long-running workers whenever you change this setting.
 
 ### Configuration Options
 
@@ -69,6 +107,7 @@ The keys you are most likely to change (**excerpt** — see below for the rest):
 // config/efactura-sdk.php
 return [
     'sandbox' => env('EFACTURA_SANDBOX', true),
+    'allow_live_document_services_in_sandbox' => env('EFACTURA_ALLOW_LIVE_DOCUMENT_SERVICES_IN_SANDBOX', false) === true,
 
     'oauth' => [
         'client_id' => env('EFACTURA_CLIENT_ID'),
@@ -170,6 +209,7 @@ EFACTURA_RATE_LIMIT_COMPANY_LOOKUP=1
 ### OAuth Authentication Flow
 
 The SDK provides a stateless OAuth implementation. **You are responsible for storing tokens** in your database.
+[Sandbox](#sandbox) uses the same ANAF login and token service as production. Use a separate grant for development.
 
 #### Step 1: Redirect User to ANAF Authorization
 
@@ -490,10 +530,9 @@ $messages->hasNextPage();
 
 #### Validate XML
 
-By default, this call sends XML to ANAF's production validation service without filing it.
-In sandbox mode, `validateXml()` throws `ValidationException` before it checks the input,
-refreshes credentials, uses quota or makes an HTTP request. This applies to both invoices
-and credit notes, even if you override the endpoint. Keep sandbox enabled on test systems.
+This call sends XML to ANAF's live validation service without filing it.
+In sandbox, `validateXml()` throws `ValidationException` by default for both invoices and
+credit notes. Changing the endpoint alone does not [enable live services](#optional-live-document-services).
 
 Production example
 
@@ -517,7 +556,7 @@ so these calls never refresh the token, and a 401 from them is an `ApiException`
 
 #### Convert to PDF
 
-The default conversion endpoint is a production service even in sandbox mode.
+Sandbox blocks both modes with `ValidationException` unless you [enable live services](#optional-live-document-services).
 Passing `validate: true` asks the conversion service to validate the XML as part of conversion.
 It does not call `validateXml()`.
 
@@ -539,10 +578,10 @@ maintenance page (since 4.0; it used to return that body as the PDF).
 
 #### Verify Signature
 
-Pass the invoice XML and the XML holding its signature, both from the archive `downloadDocument()`
-returns. They are posted as the multipart files `file` and `signature` to ANAF's
-`/api/validate/signature` service (`endpoints.services.verify_signature`; changed in 4.0, see the
-CHANGELOG).
+In sandbox, `verifySignature()` throws `ValidationException` unless you [enable live services](#optional-live-document-services).
+Pass the invoice XML and signature XML from the archive returned by
+`downloadDocument()`. The SDK posts them as the multipart files `file` and `signature`
+to ANAF's `/api/validate/signature` service (`endpoints.services.verify_signature`).
 
 ```php
 $result = $client->verifySignature($invoiceXml, $signatureXml);
@@ -1219,7 +1258,7 @@ Romanian addresses are automatically sanitized to ISO 3166-2:RO format:
 
 ### Company Lookup
 
-Query ANAF for company information (no authentication required):
+Single and batch lookups use ANAF's public registry even in [sandbox](#sandbox). No authentication is required.
 
 ```php
 use BeeCoded\EFacturaSdk\Facades\AnafDetails;
@@ -1504,7 +1543,8 @@ try {
 } catch (AuthenticationException $e) {
     // getCode(): 400/401 = ANAF refused the grant or token -> reconnect the company.
     // 0 = OAuth server unreachable, refresh-lock timeout or lock store failure, the token reloader
-    // failed, or missing OAuth configuration -> retry later / fix the configuration. Another code = the OAuth server's HTTP status.
+    // failed, missing OAuth configuration or a disallowed sandbox OAuth URL.
+    // Retry transient failures or fix the configuration. Other codes are OAuth HTTP statuses.
     // "Token refresh previously failed": this client is spent; create a new one.
 } catch (RateLimitExceededException $e) {
     // The SDK's own limit: nothing was sent.
@@ -1513,8 +1553,9 @@ try {
 } catch (ValidationException $e) {
     // Refused locally (empty XML, invalid parameters): nothing was sent.
 } catch (RequestNotSentException $e) {
-    // No attempt of the call reached ANAF (DNS, connect, TLS, connect-phase timeout, or the cache
-    // store behind the SDK's rate limiter failed; $e->getPrevious() is the cause): safe to resend.
+    // No upload reached ANAF. Check the sandbox filing base. For a DNS, connect, TLS,
+    // connect-phase timeout or rate limiter cache failure, inspect $e->getPrevious().
+    // Once the cause is resolved, it is safe to resend.
 } catch (ApiException $e) {
     // 429: ANAF's own rate limit, not filed (it is an ApiException, not RateLimitExceededException).
     // Other 4xx except 408: ANAF refused the upload, not filed; $e->getMessage() is its reason.

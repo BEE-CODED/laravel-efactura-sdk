@@ -3,7 +3,27 @@
 This changelog starts with the changes since v3.1.1. To upgrade from 2.x, follow the v3.1.1 README
 first.
 
-## [5.0.0] - 2026-12-28
+## [5.0.1] - 2026-12-28
+
+### Sandbox destinations
+
+- By default, sandbox calls to `validateXml()`, `convertXmlToPdf()` (both modes) and
+  `verifySignature()` throw `ValidationException` before input checks, quota use, refresh
+  or HTTP. The local UBL builder remains available.
+- `EFACTURA_ALLOW_LIVE_DOCUMENT_SERVICES_IN_SANDBOX=true` explicitly allows these calls
+  to send real document contents to live ANAF services. Only the exact official endpoint
+  for each operation on `webservicesp.anaf.ro` or its `api.anaf.ro` equivalent is allowed.
+- Sandbox filing only uses ANAF's six test routes. A different filing base raises
+  `RequestNotSentException`. Sandbox requests reject middleware changes to the method, URL or
+  Host header and do not follow redirects. An in-flight retry cannot switch to production.
+- Single and batch CUI lookup, OAuth consent, code exchange and token refresh still use
+  ANAF's shared services. Other registry URLs raise `ValidationException` and other OAuth
+  endpoints raise `AuthenticationException` with code 0. The callback URI stays configurable.
+  Keep production grants out of development because refresh rotates real credentials.
+- Production routing is unchanged. If you use the Laravel wrapper, upgrade both packages
+  to `^5.0.1` together.
+
+## [5.0.0] - 2026-12-28 (withdrawn)
 
 ### Breaking change in standalone XML validation
 
@@ -11,10 +31,8 @@ first.
   `ValidationException` before any HTTP request, token refresh or quota use. This includes
   custom endpoints. Previously, the default validator received the XML in production
   even when the filing API used the sandbox.
-- Skip standalone validation in sandbox. The UBL builder still checks invoice data locally.
-  Production validation, filing in both environments, PDF conversion and signature checks
-  retain their previous behavior. PDF conversion still defaults to a production URL.
-- If you use the Laravel wrapper, upgrade both packages to `^5.0` together.
+- This release was withdrawn because sandbox PDF conversion and signature checks could
+  still send documents to production services.
 
 ## [4.0.1] - 2026-11-19
 

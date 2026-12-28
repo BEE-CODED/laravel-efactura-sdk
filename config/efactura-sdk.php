@@ -8,12 +8,27 @@ return [
     | e-Factura Environment
     |--------------------------------------------------------------------------
     |
-    | Sandbox selects ANAF's test filing API and disables standalone validateXml().
-    | PDF conversion and signature verification have separate service URLs.
+    | Sandbox confines filing to ANAF's test routes. Company lookup and OAuth
+    | use real shared services. Refresh can rotate real credentials.
+    | Keep production grants out of development.
     | Set to false (or 0) for production. A blank or any other value keeps the sandbox.
     |
     */
     'sandbox' => env('EFACTURA_SANDBOX', true),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Live Document Services in Sandbox
+    |--------------------------------------------------------------------------
+    |
+    | Only boolean true lets standalone validation, both PDF modes and signature
+    | verification send actual document contents to live ANAF services in sandbox.
+    | Each operation requires its exact official URL on webservicesp.anaf.ro or
+    | its authenticated api.anaf.ro equivalent. Filing stays on the test routes.
+    | HTTP redirects remain disabled.
+    |
+    */
+    'allow_live_document_services_in_sandbox' => env('EFACTURA_ALLOW_LIVE_DOCUMENT_SERVICES_IN_SANDBOX', false) === true,
 
     /*
     |--------------------------------------------------------------------------
@@ -81,8 +96,9 @@ return [
     | API Endpoints
     |--------------------------------------------------------------------------
     |
-    | Base URLs for ANAF e-Factura API endpoints.
-    | These should not need to be changed unless ANAF updates their API.
+    | Sandbox requires the official test, OAuth and company lookup URLs below.
+    | The SDK does not follow HTTP redirects in sandbox. Your application's OAuth
+    | callback URI stays configurable. The services group uses live ANAF endpoints.
     |
     */
     'endpoints' => [

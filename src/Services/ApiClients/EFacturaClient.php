@@ -26,6 +26,7 @@ use BeeCoded\EFacturaSdk\Exceptions\RequestNotSentException;
 use BeeCoded\EFacturaSdk\Exceptions\ValidationException;
 use BeeCoded\EFacturaSdk\Services\RateLimiter;
 use BeeCoded\EFacturaSdk\Support\AnafValue;
+use BeeCoded\EFacturaSdk\Support\Sandbox;
 use BeeCoded\EFacturaSdk\Support\Validators\VatNumberValidator;
 use BeeCoded\EFacturaSdk\Support\XmlParser;
 use Carbon\Carbon;
@@ -285,9 +286,16 @@ class EFacturaClient extends BaseApiClient implements EFacturaClientInterface
     public static function getBaseUrl(): string
     {
         // mergeConfigFrom merges only the top level: a host config overriding part of endpoints drops these keys.
-        return config('efactura-sdk.sandbox', true)
-            ? (config('efactura-sdk.endpoints.api.test') ?: 'https://api.anaf.ro/test/FCTEL/rest')
-            : (config('efactura-sdk.endpoints.api.production') ?: 'https://api.anaf.ro/prod/FCTEL/rest');
+        if (! Sandbox::enabled()) {
+            return config('efactura-sdk.endpoints.api.production') ?: 'https://api.anaf.ro/prod/FCTEL/rest';
+        }
+
+        $base = config('efactura-sdk.endpoints.api.test') ?: Sandbox::FILING;
+        if ($base !== Sandbox::FILING && $base !== Sandbox::FILING.'/') {
+            throw new RequestNotSentException('Invalid sandbox filing URL. No request was sent.');
+        }
+
+        return Sandbox::FILING;
     }
 
     /**
@@ -384,8 +392,11 @@ class EFacturaClient extends BaseApiClient implements EFacturaClientInterface
      */
     private function meterCall(?Closure $perEndpoint = null, ?Closure $peek = null, bool $authenticated = true): void
     {
+        $sandbox = Sandbox::enabled();
         // A refresh that fails (OAuth down, lock timeout, latched failure) must spend no quota; the request's own call is then free.
         if ($authenticated) {
+            // Validate the filing base before a refresh can rotate the grant.
+            self::getBaseUrl();
             $this->getValidAccessToken();
         }
 
@@ -418,6 +429,7 @@ class EFacturaClient extends BaseApiClient implements EFacturaClientInterface
         };
 
         $meter();
+        Sandbox::ensureMode($sandbox);
 
         $this->retryQuotaConsumer = $meter;
     }
@@ -664,22 +676,28 @@ class EFacturaClient extends BaseApiClient implements EFacturaClientInterface
         );
     }
 
+    /** @param  'validate'|'transform'|'verify_signature'  $service */
+    private function documentEndpoint(string $service, #[\SensitiveParameter] string ...$documents): string
+    {
+        $url = config("efactura-sdk.endpoints.services.{$service}");
+        Sandbox::checkDocumentService($service, $url);
+
+        foreach ($documents as $xml) {
+            $this->validateXmlContent($xml);
+        }
+        if (empty($url)) {
+            throw new ValidationException("Missing configuration: efactura-sdk.endpoints.services.{$service}");
+        }
+
+        return $url;
+    }
+
     /**
      * {@inheritdoc}
      */
     public function validateXml(string $xml, DocumentStandardType $standard): ValidationResultData
     {
-        if (config('efactura-sdk.sandbox', true)) {
-            throw new ValidationException('Standalone XML validation is unavailable in sandbox mode.');
-        }
-
-        $this->validateXmlContent($xml);
-
-        $validateUrl = config('efactura-sdk.endpoints.services.validate');
-        if (empty($validateUrl)) {
-            throw new ValidationException('Missing configuration: efactura-sdk.endpoints.services.validate');
-        }
-
+        $validateUrl = $this->documentEndpoint('validate', $xml);
         $url = $validateUrl.'/'.$standard->value;
         $authenticated = $this->sendsToken($url);
 
@@ -696,15 +714,7 @@ class EFacturaClient extends BaseApiClient implements EFacturaClientInterface
      */
     public function verifySignature(string $xml, string $signature): ValidationResultData
     {
-        // Validate first - fail fast without consuming rate limit quota
-        $this->validateXmlContent($xml);
-        $this->validateXmlContent($signature);
-
-        $verifyUrl = config('efactura-sdk.endpoints.services.verify_signature');
-        if (empty($verifyUrl)) {
-            throw new ValidationException('Missing configuration: efactura-sdk.endpoints.services.verify_signature');
-        }
-
+        $verifyUrl = $this->documentEndpoint('verify_signature', $xml, $signature);
         $authenticated = $this->sendsToken($verifyUrl);
 
         // Metered globally only - see validateXml().
@@ -737,14 +747,7 @@ class EFacturaClient extends BaseApiClient implements EFacturaClientInterface
      */
     public function convertXmlToPdf(string $xml, DocumentStandardType $standard, bool $validate = false): string
     {
-        // Validate first - fail fast without consuming rate limit quota
-        $this->validateXmlContent($xml);
-
-        $transformUrl = config('efactura-sdk.endpoints.services.transform');
-        if (empty($transformUrl)) {
-            throw new ValidationException('Missing configuration: efactura-sdk.endpoints.services.transform');
-        }
-
+        $transformUrl = $this->documentEndpoint('transform', $xml);
         $endpoint = $validate ? $standard->value : "{$standard->value}/DA";
         $url = $transformUrl.'/'.$endpoint;
         $authenticated = $this->sendsToken($url);
@@ -852,6 +855,15 @@ class EFacturaClient extends BaseApiClient implements EFacturaClientInterface
      * @throws AuthenticationException When token refresh fails
      */
     private function getValidAccessToken(): string
+    {
+        $sandbox = Sandbox::enabled();
+        $token = $this->resolveAccessToken();
+        Sandbox::ensureMode($sandbox);
+
+        return $token;
+    }
+
+    private function resolveAccessToken(): string
     {
         // Fail fast if a previous refresh attempt failed - prevents cascading failures
         // in long-running processes. Create a new client instance with fresh credentials.

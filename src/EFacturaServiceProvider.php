@@ -99,8 +99,8 @@ final class EFacturaServiceProvider extends ServiceProvider
      * Turn the raw env() values into what the readers expect, once at register (also with a
      * cached config, which skips mergeConfigFrom). Idempotent. A missing key falls back to its
      * reader's own default, so a blank or malformed value is removed rather than defaulted here.
-     * A config()->set() after register() is not normalised: only the retry floors and the limit checks guard it,
-     * so set sandbox and rate_limits.enabled as real booleans (a blank then reads as false).
+     * A config()->set() after register() is not normalised. The sandbox guard
+     * also checks the live setting before allowing production requests.
      */
     private function normaliseConfig(): void
     {

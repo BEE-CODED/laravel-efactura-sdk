@@ -9,6 +9,7 @@ use BeeCoded\EFacturaSdk\Services\AnafAuthenticator;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Request;
+use Illuminate\Container\Container;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Facades\Http;
 
@@ -148,7 +149,7 @@ describe('AnafAuthenticator', function () {
                 http: Http::getFacadeRoot(),
                 config: [
                     'oauth' => ['client_id' => 'id', 'client_secret' => 'secret', 'redirect_uri' => 'https://example.com/callback'],
-                    'endpoints' => ['oauth' => ['authorize' => 'https://example.com/auth', 'token' => 'https://example.com/token']],
+                    'endpoints' => ['oauth' => config('efactura-sdk.endpoints.oauth')],
                     'http' => ['timeout' => $timeout],
                 ]
             );
@@ -165,6 +166,58 @@ describe('AnafAuthenticator', function () {
             'null' => [null, 30.0],
         ]);
     });
+
+    it('supports direct OAuth construction without a booted Laravel application', function () {
+        $app = Container::getInstance();
+        $config = config('efactura-sdk');
+        $config['oauth'] = ['client_id' => 'id', 'client_secret' => 'secret', 'redirect_uri' => 'https://example.com/cb'];
+        $config['endpoints']['oauth']['authorize'] = 'https://example.com/auth';
+        unset($config['sandbox']);
+
+        try {
+            Container::setInstance(new Container);
+            $auth = new AnafAuthenticator(new HttpFactory, $config);
+            expect($auth->decodeState(base64_encode('{"a":1}')))->toBe(['a' => 1]);
+            expect(fn () => $auth->getAuthorizationUrl())->toThrow(AuthenticationException::class, 'sandbox');
+
+            $config['sandbox'] = false;
+            $production = new AnafAuthenticator(new HttpFactory, $config);
+            expect($production->getAuthorizationUrl())->toStartWith('https://example.com/auth?');
+        } finally {
+            Container::setInstance($app);
+        }
+    });
+
+    it('blocks a sandbox token request rewritten by application middleware', function () {
+        Http::globalRequestMiddleware(fn ($request) => $request->withUri(
+            $request->getUri()->withHost('elsewhere.invalid')
+        ));
+        Http::fake(['*' => Http::response([
+            'access_token' => 'new-token', 'refresh_token' => 'new-refresh', 'expires_in' => 3600, 'token_type' => 'Bearer',
+        ])]);
+
+        expect(fn () => createAuthenticator()->refreshAccessToken('refresh'))
+            ->toThrow(fn (AuthenticationException $e) => expect($e->getCode())->toBe(0)
+                ->and($e->getMessage())->toContain('sandbox'));
+        Http::assertNothingSent();
+    });
+
+    it('checks a previously resolved OAuth client when sandbox is enabled', function (string $key, Closure $call) {
+        config()->set('efactura-sdk.sandbox', false);
+        config()->set('efactura-sdk.oauth', ['client_id' => 'id', 'client_secret' => 'secret', 'redirect_uri' => 'https://example.com/cb']);
+        config()->set("efactura-sdk.endpoints.oauth.{$key}", 'https://example.com/unsafe');
+        Http::fake(['*' => Http::response(['access_token' => 'a', 'refresh_token' => 'r', 'expires_in' => 3600])]);
+        $auth = app(AnafAuthenticatorInterface::class);
+        config()->set('efactura-sdk.sandbox', true);
+
+        expect(fn () => $call($auth))->toThrow(fn (AuthenticationException $e) => expect($e->getCode())->toBe(0)
+            ->and($e->getMessage())->toContain('sandbox'));
+        Http::assertNothingSent();
+    })->with([
+        'sign in' => ['authorize', fn ($auth) => $auth->getAuthorizationUrl()],
+        'exchange' => ['token', fn ($auth) => $auth->exchangeCodeForToken('code')],
+        'refresh' => ['token', fn ($auth) => $auth->refreshAccessToken('refresh')],
+    ]);
 
     describe('getAuthorizationUrl', function () {
         it('builds basic authorization URL', function () {
