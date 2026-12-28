@@ -247,6 +247,7 @@ describe('message lists', function () {
 
 describe('validation and PDF services', function () {
     beforeEach(function () {
+        config()->set('efactura-sdk.sandbox', false);
         config()->set('efactura-sdk.endpoints.services.validate', 'https://api.example.com/validare');
         config()->set('efactura-sdk.endpoints.services.transform', 'https://api.example.com/transformare');
     });

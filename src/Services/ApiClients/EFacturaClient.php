@@ -669,7 +669,10 @@ class EFacturaClient extends BaseApiClient implements EFacturaClientInterface
      */
     public function validateXml(string $xml, DocumentStandardType $standard): ValidationResultData
     {
-        // Validate first - fail fast without consuming rate limit quota
+        if (config('efactura-sdk.sandbox', true)) {
+            throw new ValidationException('Standalone XML validation is unavailable in sandbox mode.');
+        }
+
         $this->validateXmlContent($xml);
 
         $validateUrl = config('efactura-sdk.endpoints.services.validate');

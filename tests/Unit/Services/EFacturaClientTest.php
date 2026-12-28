@@ -322,7 +322,10 @@ describe('EFacturaClient', function () {
                 startTime: Carbon::now()->subDays(61)->getTimestampMs(),
                 endTime: Carbon::now()->getTimestampMs(),
             )), 'Time range cannot exceed 60 days'],
-            'blank validate' => [fn (EFacturaClient $c) => $c->validateXml('', DocumentStandardType::FACT1), 'XML content cannot be empty'],
+            'blank validate' => [function (EFacturaClient $c) {
+                config()->set('efactura-sdk.sandbox', false);
+                $c->validateXml('', DocumentStandardType::FACT1);
+            }, 'XML content cannot be empty'],
             'blank PDF' => [fn (EFacturaClient $c) => $c->convertXmlToPdf('', DocumentStandardType::FACT1), 'XML content cannot be empty'],
         ]);
 
@@ -439,6 +442,24 @@ describe('EFacturaClient', function () {
         })->throws(ValidationException::class, 'Page number must be at least 1');
     });
 
+    it('refuses standalone XML validation in sandbox before HTTP, token refresh or quota use', function (DocumentStandardType $standard, ?string $url) {
+        if ($url !== null) {
+            config()->set('efactura-sdk.endpoints.services.validate', $url);
+        }
+        Http::fake(['*' => Http::response(['stare' => 'ok'])]);
+        $this->authenticator->shouldNotReceive('refreshAccessToken');
+        $this->rateLimiter->shouldNotReceive('checkGlobal');
+
+        $client = new EFacturaClient('12345678', 'token', 'refresh', Carbon::now()->subMinute());
+
+        expect(fn () => $client->validateXml('<Invoice/>', $standard))
+            ->toThrow(ValidationException::class);
+        Http::assertNothingSent();
+    })->with([
+        'invoice, default service' => [DocumentStandardType::FACT1, null],
+        'credit note, authenticated override' => [DocumentStandardType::FCN, 'https://api.anaf.ro/prod/FCTEL/rest/validare'],
+    ]);
+
     describe('service endpoint configuration', function () {
         it('refuses a missing endpoint before refreshing the token or counting quota', function (string $key, Closure $call) {
             config()->set("efactura-sdk.endpoints.services.{$key}", null);
@@ -451,7 +472,10 @@ describe('EFacturaClient', function () {
             expect(fn () => $call($client))->toThrow(ValidationException::class, 'Missing configuration');
             Http::assertNothingSent();
         })->with([
-            'validateXml' => ['validate', fn (EFacturaClient $c) => $c->validateXml('<xml/>', DocumentStandardType::FACT1)],
+            'validateXml' => ['validate', function (EFacturaClient $c) {
+                config()->set('efactura-sdk.sandbox', false);
+                $c->validateXml('<xml/>', DocumentStandardType::FACT1);
+            }],
             'verifySignature' => ['verify_signature', fn (EFacturaClient $c) => $c->verifySignature('<xml/>', '<ds:Signature/>')],
             'convertXmlToPdf' => ['transform', fn (EFacturaClient $c) => $c->convertXmlToPdf('<xml/>', DocumentStandardType::FACT1)],
         ]);
@@ -885,6 +909,7 @@ describe('EFacturaClient', function () {
         ]);
 
         it('does not leak one call\'s endpoint bucket into the next call\'s retries', function () {
+            config()->set('efactura-sdk.sandbox', false);
             // The retry hook has to be re-armed per logical call. A status poll that
             // retried must not keep charging checkStatusQuery while a later
             // validateXml (a global-only endpoint) retries.
@@ -1005,12 +1030,14 @@ describe('EFacturaClient', function () {
             'status (call)' => [fn (EFacturaClient $client) => $client->getStatusMessage('12345')],
             'upload (callRaw)' => [fn (EFacturaClient $client) => $client->uploadDocument('<Invoice/>')],
             'validate (callRaw to a URL)' => [function (EFacturaClient $client) {
+                config()->set('efactura-sdk.sandbox', false);
                 config()->set('efactura-sdk.endpoints.services.validate', 'https://api.anaf.ro/prod/FCTEL/rest/validare');
                 $client->validateXml('<Invoice/>', DocumentStandardType::FACT1);
             }],
         ]);
 
         it('keeps a 401 from a service that got no token as an ApiException', function () {
+            config()->set('efactura-sdk.sandbox', false);
             Http::fake(['*' => Http::response(['error' => 'Unauthorized'], 401)]);
 
             expect(fn () => (new EFacturaClient('12345678', 'token', 'refresh', Carbon::now()->addHour()))->validateXml('<Invoice/>', DocumentStandardType::FACT1))
@@ -1332,6 +1359,7 @@ describe('EFacturaClient', function () {
         // Dropping those leaves the caller knowing only that the XML is bad.
 
         beforeEach(function () {
+            config()->set('efactura-sdk.sandbox', false);
             config()->set('efactura-sdk.endpoints.services.validate', 'https://api.example.com/validare');
             config()->set('efactura-sdk.endpoints.services.verify_signature', 'https://api.example.com/verificare');
         });

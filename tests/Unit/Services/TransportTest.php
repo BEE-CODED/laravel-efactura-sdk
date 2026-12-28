@@ -223,7 +223,10 @@ describe('an error answer after the retries', function () {
     })->with([
         'status (call), retried' => [fn (EFacturaClient $c) => $c->getStatusMessage('12345'), 503, 502, 3],
         'upload (callRaw), sent once' => [fn (EFacturaClient $c) => $c->uploadDocument('<Invoice/>'), 503, 502, 1],
-        'validate (callRaw to a URL)' => [fn (EFacturaClient $c) => $c->validateXml('<Invoice/>', DocumentStandardType::FACT1), 404, 404, 1],
+        'validate (callRaw to a URL)' => [function (EFacturaClient $c) {
+            config()->set('efactura-sdk.sandbox', false);
+            $c->validateXml('<Invoice/>', DocumentStandardType::FACT1);
+        }, 404, 404, 1],
     ]);
 });
 
@@ -286,7 +289,10 @@ describe('the ANAF service endpoints', function () {
             fn (string $message, array $context) => str_starts_with($message, 'POST '.$url) && ($context['requestBodyLength'] ?? null) === 10
         )->once();
     })->with([
-        'validate' => [fn (EFacturaClient $c) => $c->validateXml('<Invoice/>', DocumentStandardType::FACT1), 'https://webservicesp.anaf.ro/prod/FCTEL/rest/validare/FACT1'],
+        'validate' => [function (EFacturaClient $c) {
+            config()->set('efactura-sdk.sandbox', false);
+            $c->validateXml('<Invoice/>', DocumentStandardType::FACT1);
+        }, 'https://webservicesp.anaf.ro/prod/FCTEL/rest/validare/FACT1'],
         'pdf' => [fn (EFacturaClient $c) => $c->convertXmlToPdf('<Invoice/>', DocumentStandardType::FACT1), 'https://webservicesp.anaf.ro/prod/FCTEL/rest/transformare/FACT1/DA'],
     ]);
 
@@ -325,6 +331,7 @@ describe('the ANAF service endpoints', function () {
     });
 
     it('sends no bearer and refreshes nothing for ANAF\'s public validation service', function () {
+        config()->set('efactura-sdk.sandbox', false);
         Http::fake(['webservicesp.anaf.ro/*' => Http::response(['stare' => 'ok'], 200)]);
         // Expired: a refresh would call the bare authenticator mock and throw.
         $client = new EFacturaClient(vatNumber: '12345678', accessToken: 'token', refreshToken: 'refresh', expiresAt: Carbon::now()->subMinute());

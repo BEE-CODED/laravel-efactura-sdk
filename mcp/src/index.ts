@@ -57,7 +57,7 @@ function section(file: string, topic: string) {
     : answer(`Unknown topic "${topic}" in ${file}. Topics: ${all.map((s) => s.slug).join(", ")}`, true);
 }
 
-const server = new McpServer({ name: "efactura-sdk", version: "4.0.1" });
+const server = new McpServer({ name: "efactura-sdk", version: "5.0.0" });
 
 server.registerTool(
   "get-sdk-docs",
@@ -74,7 +74,7 @@ server.registerTool(
   "get-changelog",
   {
     description:
-      "Get the Laravel e-Factura SDK CHANGELOG (the 3.x to 4.0 upgrade list), or one section of it by its " +
+      "Get the Laravel e-Factura SDK changelog and upgrade notes, or one section by its " +
       "H2/H3 heading slug; an unknown section lists them all.",
     inputSchema: { section: z.string().optional().describe("CHANGELOG H2/H3 heading slug; omit for the whole file") },
   },

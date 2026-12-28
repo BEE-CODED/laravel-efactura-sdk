@@ -3,6 +3,19 @@
 This changelog starts with the changes since v3.1.1. To upgrade from 2.x, follow the v3.1.1 README
 first.
 
+## [5.0.0] - 2026-12-28
+
+### Breaking change in standalone XML validation
+
+- With sandbox enabled (the default), `EFacturaClient::validateXml()` throws
+  `ValidationException` before any HTTP request, token refresh or quota use. This includes
+  custom endpoints. Previously, the default validator received the XML in production
+  even when the filing API used the sandbox.
+- Skip standalone validation in sandbox. The UBL builder still checks invoice data locally.
+  Production validation, filing in both environments, PDF conversion and signature checks
+  retain their previous behavior. PDF conversion still defaults to a production URL.
+- If you use the Laravel wrapper, upgrade both packages to `^5.0` together.
+
 ## [4.0.1] - 2026-11-19
 
 ### Changed: brick/math 0.20 and 1.x are allowed

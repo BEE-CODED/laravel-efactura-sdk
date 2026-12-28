@@ -131,13 +131,14 @@ interface EFacturaClientInterface
     /**
      * Validate XML document against ANAF schema.
      *
-     * Validates the XML structure without uploading to the system.
+     * Sends XML to ANAF's standalone validation service without filing it.
+     * Sandbox mode rejects this call even when the service URL is overridden.
      *
      * @param  string  $xml  The XML content to validate
      * @param  DocumentStandardType  $standard  Document standard (FACT1 for invoice, FCN for credit note)
      * @return ValidationResultData Contains validation result and any errors
      *
-     * @throws ValidationException When XML content is empty or endpoints.services.validate is not configured
+     * @throws ValidationException In sandbox mode, when XML is empty or when endpoints.services.validate is not configured
      * @throws AuthenticationException When the service URL is on the e-Factura API host and authentication fails
      * @throws ApiException When the call fails, or the 2xx body is not JSON or is a bare JSON scalar
      * @throws RateLimitExceededException When an SDK rate limit is exhausted (not an ApiException: catch it first)

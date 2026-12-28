@@ -21023,7 +21023,7 @@ function section(file, topic) {
   const hit = all.find((s) => s.slug === topic);
   return hit ? answer(hit.text) : answer(`Unknown topic "${topic}" in ${file}. Topics: ${all.map((s) => s.slug).join(", ")}`, true);
 }
-var server = new McpServer({ name: "efactura-sdk", version: "4.0.1" });
+var server = new McpServer({ name: "efactura-sdk", version: "5.0.0" });
 server.registerTool(
   "get-sdk-docs",
   {
@@ -21035,7 +21035,7 @@ server.registerTool(
 server.registerTool(
   "get-changelog",
   {
-    description: "Get the Laravel e-Factura SDK CHANGELOG (the 3.x to 4.0 upgrade list), or one section of it by its H2/H3 heading slug; an unknown section lists them all.",
+    description: "Get the Laravel e-Factura SDK changelog and upgrade notes, or one section by its H2/H3 heading slug; an unknown section lists them all.",
     inputSchema: { section: external_exports.string().optional().describe("CHANGELOG H2/H3 heading slug; omit for the whole file") }
   },
   async ({ section: topic }) => topic === void 0 ? answer(read("CHANGELOG.md")) : section("CHANGELOG.md", topic)

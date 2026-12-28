@@ -8,7 +8,8 @@ return [
     | e-Factura Environment
     |--------------------------------------------------------------------------
     |
-    | Set to true to use the ANAF sandbox/test environment.
+    | Sandbox selects ANAF's test filing API and disables standalone validateXml().
+    | PDF conversion and signature verification have separate service URLs.
     | Set to false (or 0) for production. A blank or any other value keeps the sandbox.
     |
     */

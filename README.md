@@ -33,6 +33,11 @@ php artisan vendor:publish --tag=efactura-sdk-config
 
 ## Upgrading
 
+- Starting with 5.0.0, `validateXml()` throws `ValidationException` in sandbox mode, including
+  with a custom validation URL. Skip that call in sandbox. Use the local UBL builder for
+  checks on invoice data. Sandbox filing still works independently.
+  If you also use `bee-coded/laravel-efactura`, upgrade both packages to `^5.0` together.
+
 - 3.x→4.0: work through `## [4.0.0]` in [CHANGELOG.md](CHANGELOG.md), which ships with the
   package, starting with "Breaking (4.0): summary". Some breaks throw (amounts with more decimals
   than filed, a positive invoice without a due date, new interface methods and subclass
@@ -53,6 +58,8 @@ EFACTURA_REDIRECT_URI=https://your-app.com/efactura/callback
 ```
 
 Production hosts set `EFACTURA_SANDBOX=false`. A blank value means sandbox.
+Sandbox mode selects test filing routes and blocks standalone XML validation.
+PDF conversion, signature verification, company lookup and OAuth have their own service URLs.
 
 ### Configuration Options
 
@@ -483,6 +490,13 @@ $messages->hasNextPage();
 
 #### Validate XML
 
+By default, this call sends XML to ANAF's production validation service without filing it.
+In sandbox mode, `validateXml()` throws `ValidationException` before it checks the input,
+refreshes credentials, uses quota or makes an HTTP request. This applies to both invoices
+and credit notes, even if you override the endpoint. Keep sandbox enabled on test systems.
+
+Production example
+
 ```php
 use BeeCoded\EFacturaSdk\Enums\DocumentStandardType;
 
@@ -502,6 +516,10 @@ URL on the e-Factura API host (`api.anaf.ro`). The default `webservicesp.anaf.ro
 so these calls never refresh the token, and a 401 from them is an `ApiException`.
 
 #### Convert to PDF
+
+The default conversion endpoint is a production service even in sandbox mode.
+Passing `validate: true` asks the conversion service to validate the XML as part of conversion.
+It does not call `validateXml()`.
 
 ```php
 use BeeCoded\EFacturaSdk\Enums\DocumentStandardType;
@@ -1561,7 +1579,7 @@ The MCP server provides these tools:
 | Tool | Description |
 |------|-------------|
 | `get-sdk-docs` | One README section. The topic is the section's heading anchor, such as `configuration` or `generating-invoice-xml`. An unknown topic returns the list of topics. |
-| `get-changelog` | The whole CHANGELOG (the 3.x→4.0 upgrade list), or one section of it by its heading anchor. |
+| `get-changelog` | The full changelog and upgrade notes, or one section by its heading anchor. |
 | `get-config-reference` | The configuration files (`config/*.php`), with their comments. |
 
 ## License
